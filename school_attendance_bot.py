@@ -18,8 +18,15 @@ WHAT'S NEW IN THIS VERSION
   * Remove class / remove student (with a confirmation that shows which data
     will be deleted too).
   * Exam results for teachers (max score set per exam, editable later).
-  * Students join with a per-class invite link (admin approves each name).
-    Students only see their published exam results -- never attendance.
+  * Students join by sharing their OWN phone number. A number saved for
+    exactly one student links automatically; a number saved for several
+    students needs admin approval.
+  * Class invite link: the student picks a name, reads a warning and MUST
+    share their own phone number, which is saved. The admin is notified and
+    can unlink. Approval is only needed if the number conflicts.
+    Students only see exam results and study materials -- never attendance.
+  * Admins can save a phone number per student (Add / Edit Student, or the
+    second column of an Excel / CSV upload). Only admins can see numbers.
     Parents see published results too.
   * Exam results: teachers publish them when ready; export one exam or all
     of a class's exams to Excel / PDF (with rank, average, highest, lowest).
@@ -46,6 +53,8 @@ ENVIRONMENT VARIABLES:
     LOW_ATTENDANCE_PCT    warning threshold, default 80
     WEEKLY_REPORT_TIME    Friday report time, EAT, default 16:00
     REMINDER_TIME         weekday reminder time, EAT, default 09:30
+    LINK_APPROVAL         "yes" = admin approves every class-link join
+                          (default: joins at once after sharing the phone)
     PDF_FONT_PATH         optional .ttf with Ethiopic glyphs (e.g.
                           NotoSansEthiopic-Regular.ttf) so Amharic names
                           show correctly inside exported PDFs
@@ -70,6 +79,8 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    KeyboardButton,
 )
 from telegram.ext import (
     Application,
@@ -88,6 +99,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 USE_POSTGRES = bool(DATABASE_URL)
 LOW_ATTENDANCE_PCT = float(os.environ.get("LOW_ATTENDANCE_PCT", "80"))
 PDF_FONT_PATH = os.environ.get("PDF_FONT_PATH", "").strip()
+# set LINK_APPROVAL=yes to make the admin approve every class-link join again
+LINK_APPROVAL = os.environ.get("LINK_APPROVAL", "").strip().lower() in ("1", "yes", "true", "on")
 
 if USE_POSTGRES:
     import psycopg2
@@ -96,6 +109,9 @@ if USE_POSTGRES:
 STATUS_CYCLE = ["present", "absent", "late"]
 STATUS_EMOJI = {"present": "✅", "absent": "❌", "late": "🕒"}
 NAME_HEADER_WORDS = {"name", "student", "student name", "full name", "students", "ስም", "ተማሪ"}
+PHONE_HEADER_WORDS = {"phone", "phone number", "mobile", "tel", "telephone", "ስልክ", "ስልክ ቁጥር"}
+SHARE_PHONE_LABEL = {"am": "📱 ተማሪ ነኝ — ስልክ ቁጥሬን አጋራ", "en": "📱 I'm a student — share my number"}
+SKIP_LABEL = {"am": "⏭ ዝለል", "en": "⏭ Skip"}
 
 # Ethiopia has no daylight saving: EAT is always UTC+3.
 EAT = timezone(timedelta(hours=3))
@@ -602,6 +618,106 @@ STR.update({
 })
 
 
+# ---- joining by phone number (these override older entries with the same key) ----
+STR.update({
+    "welcome_new": {
+        "am": "👋 እንኳን ደህና መጡ!\n\n• ወላጅ ወይም አሳዳጊ ከሆኑ፦ ትምህርት ቤቱ የሰጠዎትን ኮድ በ /link ኮድ ብለው ይላኩ።\n• ተማሪ ከሆኑ፦ ከታች ያለውን 📱 ቁልፍ ተጭነው ስልክ ቁጥርዎን ያጋሩ።\n• መምህር ከሆኑ፦ ከታች ያለውን ቁልፍ ይጫኑ። አስተዳዳሪው ጥያቄዎን ካጸደቀ በኋላ መጠቀም ይችላሉ።",
+        "en": "👋 Welcome!\n\n• Parents/guardians: send /link <code> with the code the school gave you.\n• Students: tap the 📱 button at the bottom to share your phone number.\n• Teachers: tap the button below. You can start once an admin approves your request."},
+    "share_phone_prompt": {
+        "am": "🧑‍🎓 ተማሪ ነዎት? ከታች ያለውን ቁልፍ ይጫኑ።",
+        "en": "🧑‍🎓 Are you a student? Tap the button below."},
+    "contact_not_own": {
+        "am": "❌ የራስዎን ቁጥር ብቻ ማጋራት ይችላሉ። ከታች ያለውን 📱 ቁልፍ ይጫኑ።",
+        "en": "❌ You can only share your own number. Please tap the 📱 button below."},
+    "contact_has_role": {
+        "am": "ይህ መለያ ቀድሞ በቦቱ ውስጥ ሚና አለው።",
+        "en": "This account already has a role in the bot."},
+    "phone_not_found": {
+        "am": "❌ ይህ ስልክ ቁጥር አልተመዘገበም። እባክዎ ትምህርት ቤቱን ያነጋግሩ። የክፍል ግብዣ ሊንክ ካለዎት እሱንም መጠቀም ይችላሉ።",
+        "en": "❌ This number isn't registered. Please contact the school. If you have your class invite link, you can use that instead."},
+    "phone_taken": {
+        "am": "ይህ ቁጥር ያለው የተማሪ መዝገብ ቀድሞ ተገናኝቷል ወይም ማረጋገጫ እየጠበቀ ነው። እባክዎ ትምህርት ቤቱን ያነጋግሩ።",
+        "en": "The student record with this number is already linked or waiting for approval. Please contact the school."},
+    "phone_pick_name": {
+        "am": "ይህ ቁጥር ከአንድ በላይ ተማሪ ጋር ተመዝግቧል። ስምዎን ይምረጡ፤ አስተዳዳሪው ያጸድቃል።",
+        "en": "This number is saved for more than one student. Pick your own name; the admin will approve it."},
+    "phone_share_again": {
+        "am": "እባክዎ /start ልከው ስልክ ቁጥርዎን እንደገና ያጋሩ።",
+        "en": "Please send /start and share your number again."},
+    "phone_linked_user": {
+        "am": "🎉 እንኳን ደህና መጡ፣ {name} ({path})! አሁን የፈተና ውጤቶችዎን እና የትምህርት ማቴሪያሎችን ማየት ይችላሉ።",
+        "en": "🎉 Welcome, {name} ({path})! You can now see your exam results and study materials."},
+    "phone_linked_admin": {
+        "am": "📱 ተማሪ በስልክ ቁጥር ተገናኝቷል፦ {student} ({path})\nTelegram፦ {tg_name}\nትክክል ካልሆነ ከታች ያለውን ቁልፍ ይጫኑ።",
+        "en": "📱 A student joined by phone number: {student} ({path})\nTelegram: {tg_name}\nIf this is wrong, tap the button below."},
+    "student_no_parent_link": {
+        "am": "❌ ይህ መለያ የተማሪ መለያ ስለሆነ የወላጅ ኮድ መጠቀም አይችልም።",
+        "en": "❌ This is a student account, so it can't use a parent code."},
+    "ask_student_phone": {
+        "am": "📱 የ{name} ስልክ ቁጥር ይላኩ (ለምሳሌ 0911223344)፣ ወይም ዝለል ይጫኑ።",
+        "en": "📱 Send {name}'s phone number (for example 0911223344), or tap Skip."},
+    "ask_new_phone": {
+        "am": "📱 {name}\nአሁን ያለው ቁጥር፦ {phone}\nአዲስ ቁጥር ይላኩ፤ ቁጥሩን ለማጥፋት - ይላኩ።",
+        "en": "📱 {name}\nCurrent number: {phone}\nSend the new number, or send - to remove it."},
+    "bad_phone": {
+        "am": "❌ ይህ ስልክ ቁጥር ትክክል አይመስልም። እንደገና ይላኩ (ለምሳሌ 0911223344)።",
+        "en": "❌ That doesn't look like a phone number. Send it again (for example 0911223344)."},
+    "phone_saved": {"am": "✅ የ{name} ስልክ ቁጥር ተቀምጧል፦ {phone}", "en": "✅ Saved {name}'s number: {phone}"},
+    "phone_removed": {"am": "✅ የ{name} ስልክ ቁጥር ጠፍቷል።", "en": "✅ Removed {name}'s number."},
+    "phone_skipped": {"am": "✅ ያለ ስልክ ቁጥር ተቀምጧል።", "en": "✅ Saved without a phone number."},
+    "phone_shared_with": {
+        "am": "⚠️ ይህ ቁጥር ለ{names}ም ተመዝግቧል። በዚህ ቁጥር የሚቀላቀል ተማሪ የእርስዎ ማረጋገጫ ያስፈልገዋል።",
+        "en": "⚠️ This number is also saved for: {names}. A student joining with it will need your approval."},
+    "upload_bad_phones": {
+        "am": "⚠️ የእነዚህ ተማሪዎች ስልክ ቁጥር ስላልተነበበ አልተቀመጠም፦ {names}",
+        "en": "⚠️ These students were added without a phone because the number couldn't be read: {names}"},
+    "btn_phone": {"am": "📱 ስልክ ቁጥር", "en": "📱 Phone number"},
+    "join_warning": {
+        "am": "⛔️ ከባድ ማስጠንቀቂያ ⛔️\n\nየመረጡት ስም፦ {name}\nክፍል፦ {path}\n\nይህ ስም የእርስዎ ካልሆነ አሁኑኑ ያቁሙ! የሌላ ተማሪ ስም መጠቀም በጥብቅ የተከለከለ ነው፤ የትምህርት ቤት ቅጣት ያስከትላል።\n\nስልክ ቁጥርዎ ይቀመጣል፤ ትምህርት ቤቱም ያውቃል።\n\n✅ ስሙ የእርስዎ ከሆነ ከታች ያለውን 📱 ቁልፍ ይጫኑ (ግዴታ)።\n❌ ካልሆነ የክፍል ሊንኩን እንደገና ከፍተው የራስዎን ስም ይምረጡ።",
+        "en": "⛔️ STRONG WARNING ⛔️\n\nName you picked: {name}\nClass: {path}\n\nIf this is NOT you, STOP now! Using another student's name is strictly forbidden and will lead to school disciplinary action.\n\nYour phone number will be saved and the school will be informed.\n\n✅ If this is you, tap the 📱 button below (required).\n❌ If not, open the class link again and pick your own name."},
+    "must_share_phone": {
+        "am": "📱 ለመቀላቀል ስልክ ቁጥርዎን ማጋራት ግዴታ ነው። ከታች ያለውን ቁልፍ ይጫኑ።",
+        "en": "📱 You must share your phone number to join. Tap the button below."},
+    "phone_conflict_sent": {
+        "am": "✅ ጥያቄዎ ለአስተዳዳሪው ተልኳል — {name}። ሲጸድቅ መልዕክት ይደርስዎታል።",
+        "en": "✅ Your request was sent to the admin — {name}. You'll get a message once it's approved."},
+    "claim_phone_line": {"am": "ስልክ፦ {phone}", "en": "Phone: {phone}"},
+    "claim_conflict_line": {
+        "am": "⚠️ ይህ ቁጥር ከተመዘገበው መረጃ ጋር አይስማማም። ከማጽደቅዎ በፊት ያረጋግጡ።",
+        "en": "⚠️ This number conflicts with the saved records. Check before you approve."},
+    "invite_link_text": {
+        "am": "🔗 የ{path} ክፍል የተማሪዎች ግብዣ ሊንክ፦\n\n{link}\n\n⚠️ ይህን ሊንክ ለዚህ ክፍል ተማሪዎች ብቻ ይስጡ። ተማሪው ስሙን መርጦ የራሱን ስልክ ቁጥር ማጋራት አለበት። ተማሪዎች የፈተና ውጤትና የትምህርት ማቴሪያል ብቻ ያያሉ — የክትትል መረጃ በጭራሽ አይደርሳቸውም።",
+        "en": "🔗 Student invite link for {path}:\n\n{link}\n\n⚠️ Share this only with the students of this class. A student picks their name and must share their own phone number. Students only see exam results and study materials — never attendance."},
+    "phones_template": {
+        "am": "📱 ይህ ፋይል የሁሉም ተማሪዎች ዝርዝር ነው ({n} ተማሪዎች)።\n\n1. የስልክ ቁጥሮቹን በመጨረሻው አምድ ይሙሉ።\n2. ID፣ ክፍል እና ስም አይቀይሩ።\n3. ፋይሉን እዚሁ መልሰው ይላኩ (.xlsx)።\n\nባዶ የተዉት ቁጥር ምንም አይቀይርም። በከፊል ሞልተው መላክ ይችላሉ።",
+        "en": "📱 This file lists all your students ({n}).\n\n1. Fill in the phone numbers in the last column.\n2. Don't change the ID, class or name.\n3. Send the file back here (.xlsx).\n\nA blank phone changes nothing, so you can fill it in a few classes at a time."},
+    "phones_need_xlsx": {
+        "am": "❌ እባክዎ የተሰጠዎትን የExcel (.xlsx) ፋይል ሞልተው ይላኩ።",
+        "en": "❌ Please send back the filled-in Excel (.xlsx) file I gave you."},
+    "phones_not_template": {
+        "am": "❌ በዚህ ፋይል ውስጥ የተማሪ ረድፎች አልተገኙም። እባክዎ የተሰጠዎትን ፋይል ይጠቀሙ።",
+        "en": "❌ I found no student rows in this file. Please use the file I gave you."},
+    "phones_result": {
+        "am": "✅ ተጠናቋል።\nየተቀመጡ/የተቀየሩ፦ {saved}\nያልተቀየሩ፦ {same}\nባዶ፦ {blank}\nችግር ያለባቸው ረድፎች፦ {bad}\nቁጥራቸው ከሌላ ተማሪ ጋር የሚመሳሰል ተማሪዎች፦ {shared}",
+        "en": "✅ Done.\nSaved or changed: {saved}\nUnchanged: {same}\nBlank: {blank}\nRows with problems: {bad}\nStudents whose number is also saved for another student: {shared}"},
+    "phones_problems": {
+        "am": "እነዚህ ረድፎች አልተቀመጡም። ያስተካክሉና ፋይሉን እንደገና ይላኩ።",
+        "en": "These rows were not saved. Fix them and send the file again."},
+    "phones_wrong_button": {
+        "am": "❌ ይህ የስልክ ቁጥር ፋይል ነው። ተማሪዎች እንዳይደገሙ አልጨመርኩም። 📱 የስልክ ቁጥሮች ቁልፍን ይጠቀሙ።",
+        "en": "❌ This is the phone number file, so I didn't add anyone (it would duplicate students). Use the 📱 Phone Numbers button."},
+    "upload_ready": {
+        "am": "📎 ዝግጁ ነኝ። አሁን Excel (.xlsx)፣ CSV (.csv) ወይም PDF (.pdf) ፋይል ይላኩ — ሁሉንም ወደ {path} እጨምራለሁ።\n\nExcel/CSV፦ 1ኛ አምድ የተማሪ ስም፣ 2ኛ አምድ ስልክ ቁጥር (አማራጭ)።\nPDF፦ በአንድ መስመር አንድ ስም ብቻ።",
+        "en": "📎 Ready. Now upload an Excel (.xlsx), CSV (.csv), or PDF (.pdf) file — I'll add everyone to {path}.\n\nExcel/CSV: column 1 is the student name, column 2 the phone number (optional).\nPDF: one name per line only."},
+    "student_unlinked_admin": {
+        "am": "✅ የ{name} መለያ ተለቋል። ተማሪው ስልክ ቁጥሩን በማጋራት ወይም በግብዣ ሊንኩ እንደገና መቀላቀል ይችላል።",
+        "en": "✅ {name}'s account was unlinked. They can join again by sharing their number or through the invite link."},
+})
+for _lang in ("am", "en"):
+    STR["help_admin"][_lang] = STR["help_admin"][_lang].replace(
+        "/addstudent Path | Student Name\n", "/addstudent Path | Student Name | Phone\n")
+
+
 # ======================================================================
 # Reply-keyboard buttons
 # ======================================================================
@@ -612,6 +728,7 @@ BTN = {
     "edit_class": {"am": "✏️ ክፍል አስተካክል", "en": "✏️ Edit Class"},
     "del_class": {"am": "🗑 ክፍል አስወግድ", "en": "🗑 Remove Class"},
     "add_student": {"am": "🧑‍🎓 ተማሪ ጨምር", "en": "🧑‍🎓 Add Student"},
+    "phone_file": {"am": "📱 የስልክ ቁጥሮች (Excel)", "en": "📱 Phone Numbers (Excel)"},
     "bulk_students": {"am": "📥 ብዙ ተማሪዎች ጨምር", "en": "📥 Bulk Add Students"},
     "edit_student": {"am": "✏️ ተማሪ አስተካክል", "en": "✏️ Edit Student"},
     "del_student": {"am": "🗑 ተማሪ አስወግድ", "en": "🗑 Remove Student"},
@@ -645,7 +762,7 @@ ROLE_LAYOUT = {
         ["pending_teachers", "assign_teacher"], ["invite_link", "list_classes"],
         ["list_students", "student_code"], ["absentees", "weekly"],
         ["monthly", "export"], ["announce", "exams"], ["my_classes", "notes"],
-        ["materials", "add_admin"], ["language", "cancel"],
+        ["materials", "add_admin"], ["phone_file"], ["language", "cancel"],
     ],
     "teacher": [
         ["my_classes", "exams"], ["materials", "notes"],
@@ -675,6 +792,57 @@ def menu_for(role, lang):
 
 def cancel_menu(lang):
     return ReplyKeyboardMarkup([[BTN["cancel"][lang]]], resize_keyboard=True)
+
+
+def share_phone_menu(lang):
+    return ReplyKeyboardMarkup([[KeyboardButton(SHARE_PHONE_LABEL[lang], request_contact=True)]],
+                               resize_keyboard=True)
+
+
+def skip_menu(lang):
+    return ReplyKeyboardMarkup([[SKIP_LABEL[lang]], [BTN["cancel"][lang]]], resize_keyboard=True)
+
+
+# ======================================================================
+# Phone numbers
+# ======================================================================
+
+def clean_phone(value):
+    """Returns the number as '+251911223344' / '0911223344', or None if unreadable.
+    Accepts the numbers Excel produces (911223344 or 251911223344.0)."""
+    if value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = re.sub(r"[\s\-().]", "", str(value))
+    if not re.fullmatch(r"\+?\d{9,15}", text):
+        return None
+    return text
+
+
+def phone_key(value) -> str:
+    """Last 9 digits, so 0911..., +251 911... and 911... all match."""
+    return re.sub(r"\D", "", str(value or ""))[-9:]
+
+
+def students_with_phone(key: str):
+    if len(key) != 9:
+        return []
+    rows = fetchall("SELECT id, name, section_id, phone FROM students WHERE phone IS NOT NULL ORDER BY name")
+    return [r for r in rows if phone_key(r["phone"]) == key]
+
+
+def set_student_phone(student_id: int, phone):
+    execute("UPDATE students SET phone = ?, phone_self = 0 WHERE id = ?", (phone, student_id))
+
+
+def phone_saved_text(lang, student_id: int, name: str, phone: str) -> str:
+    text = tr(lang, "phone_saved", name=name, phone=phone)
+    others = [f"{r['name']} ({get_section_path(r['section_id'])})"
+              for r in students_with_phone(phone_key(phone)) if r["id"] != student_id]
+    if others:
+        text += "\n" + tr(lang, "phone_shared_with", names=", ".join(others))
+    return text
 
 
 # ======================================================================
@@ -819,6 +987,26 @@ def init_db():
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(exams)").fetchall()]
         if "published" not in cols:
             conn.execute("ALTER TABLE exams ADD COLUMN published INTEGER DEFAULT 0")
+    conn.commit()
+
+    # databases created by the previous version have no student 'phone' column yet
+    if USE_POSTGRES:
+        conn.execute("ALTER TABLE students ADD COLUMN IF NOT EXISTS phone TEXT")
+    else:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(students)").fetchall()]
+        if "phone" not in cols:
+            conn.execute("ALTER TABLE students ADD COLUMN phone TEXT")
+    conn.commit()
+
+    # phone_self = 1: the number was saved by the student joining, not by the school
+    for table, column, kind in (("students", "phone_self", "INTEGER DEFAULT 0"),
+                                ("student_claims", "phone", "TEXT")):
+        if USE_POSTGRES:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
+        else:
+            cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            if column not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     conn.commit()
 
     # carry forward the old single parent_chat_id into parent_links
@@ -1039,12 +1227,13 @@ def get_students_in_section(section_id):
     return fetchall("SELECT id, name FROM students WHERE section_id = ? ORDER BY name", (section_id,))
 
 
-def create_student(section_id: int, name: str) -> str:
+def create_student(section_id: int, name: str, phone=None) -> str:
     while True:
         code = secrets.token_hex(3).upper()
         if not fetchone("SELECT 1 FROM students WHERE link_code = ?", (code,)):
             break
-    execute("INSERT INTO students (name, section_id, link_code) VALUES (?, ?, ?)", (name, section_id, code))
+    execute("INSERT INTO students (name, section_id, link_code, phone) VALUES (?, ?, ?, ?)",
+            (name, section_id, code, phone))
     return code
 
 
@@ -1225,7 +1414,7 @@ def class_tree_text(lang) -> str:
 
 def students_list_text(lang, section_id, path) -> str:
     rows = fetchall("""
-        SELECT students.id, students.name,
+        SELECT students.id, students.name, students.phone,
                (SELECT COUNT(*) FROM parent_links WHERE parent_links.student_id = students.id) AS gc,
                (SELECT COUNT(*) FROM student_links WHERE student_links.student_id = students.id) AS sl
         FROM students WHERE section_id = ? ORDER BY students.name
@@ -1235,7 +1424,8 @@ def students_list_text(lang, section_id, path) -> str:
     lines = [f"🧑‍🤝‍🧑 {path}:"]
     for s in rows:
         key = "student_linked" if s["gc"] else "student_unlinked"
-        lines.append("  • " + tr(lang, key, name=s["name"], n=s["gc"]) + (" 🎓" if s["sl"] else ""))
+        lines.append("  • " + tr(lang, key, name=s["name"], n=s["gc"]) + (" 🎓" if s["sl"] else "")
+                     + (f" 📱 {s['phone']}" if s["phone"] else ""))
     return "\n".join(lines)
 
 
@@ -1621,7 +1811,8 @@ def claim_keyboard(lang, student_id):
         InlineKeyboardButton(tr(lang, "btn_reject"), callback_data=f"scl:no:{student_id}")]])
 
 
-async def student_join_start(update: Update, token: str):
+async def student_join_start(update: Update, token: str, context):
+    context.user_data.pop("join_stid", None)
     uid = update.effective_user.id
     lang = get_lang(uid)
     row = fetchone("SELECT section_id FROM class_invites WHERE token = ?", (token,))
@@ -2135,6 +2326,7 @@ def clear_flow(context, uid=None):
     context.user_data.pop("flow", None)
     if uid is not None:
         pending_bulk_upload.pop(uid, None)
+        pending_phone_upload.discard(uid)
 
 
 async def reply_err(message, lang, key, path=""):
@@ -2182,7 +2374,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.args:  # deep links: ?start=class_<token> (students) or ?start=<code> (parents)
         arg = context.args[0]
         if arg.startswith("class_"):
-            await student_join_start(update, arg[len("class_"):])
+            await student_join_start(update, arg[len("class_"):], context)
         else:
             await try_link_parent(update, arg)
         return
@@ -2202,6 +2394,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("አማርኛ", callback_data="lang:am"), InlineKeyboardButton("English", callback_data="lang:en")],
     ])
     await update.message.reply_text(tr(lang, "welcome_new"), reply_markup=kb)
+    if update.effective_chat.type == "private":
+        await update.message.reply_text(tr(lang, "share_phone_prompt"), reply_markup=share_phone_menu(lang))
 
 
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2366,9 +2560,15 @@ async def cmd_addstudent(update, context):
     lang = get_lang(update.effective_user.id)
     full = " ".join(context.args)
     if "|" not in full:
-        await update.message.reply_text("Usage: /addstudent Building > Grade > Section | Student Full Name")
+        await update.message.reply_text("Usage: /addstudent Building > Grade > Section | Student Full Name | Phone")
         return
-    path_str, name = (p.strip() for p in full.split("|", 1))
+    parts = [p.strip() for p in full.split("|")]
+    path_str, name = parts[0], parts[1]
+    phone_text = parts[2] if len(parts) > 2 else ""
+    phone = clean_phone(phone_text) if phone_text else None
+    if phone_text and not phone:
+        await update.message.reply_text(tr(lang, "bad_phone"))
+        return
     if not name:
         await update.message.reply_text(tr(lang, "need_name"))
         return
@@ -2376,9 +2576,12 @@ async def cmd_addstudent(update, context):
     if error:
         await reply_err(update.message, lang, error, path_str)
         return
-    code = create_student(result["section_id"], name)
+    code = create_student(result["section_id"], name, phone)
     await update.message.reply_text(
         tr(lang, "student_added", name=H(name), path=H(result["path"]), code=code), parse_mode="HTML")
+    if phone:
+        sid = fetchone("SELECT id FROM students WHERE link_code = ?", (code,))["id"]
+        await update.message.reply_text(phone_saved_text(lang, sid, name, phone))
 
 
 @require_admin
@@ -2392,6 +2595,7 @@ async def cmd_addstudents(update, context):
     if error:
         await reply_err(update.message, lang, error, path_str)
         return
+    pending_phone_upload.discard(update.effective_user.id)
     pending_bulk_upload[update.effective_user.id] = result
     await update.message.reply_text(tr(lang, "upload_ready", path=result["path"]))
 
@@ -2562,6 +2766,9 @@ async def try_link_parent(update: Update, code: str):
     uid = update.effective_user.id
     lang = get_lang(uid)
     chat_id = update.effective_chat.id
+    if is_student(chat_id) or fetchone("SELECT 1 FROM student_claims WHERE chat_id = ?", (chat_id,)):
+        await update.message.reply_text(tr(lang, "student_no_parent_link"))
+        return
     student = fetchone("SELECT id, name FROM students WHERE link_code = ?", (code.strip().upper(),))
     if not student:
         await update.message.reply_text(tr(lang, "link_invalid"))
@@ -2585,26 +2792,30 @@ async def cmd_link(update, context):
 # Bulk student upload (Excel / CSV / PDF)
 # ======================================================================
 
+def _rows_to_students(rows):
+    """(name, phone cell) pairs from spreadsheet rows; header rows are skipped."""
+    students = []
+    for row in rows:
+        if not row or row[0] is None:
+            continue
+        name = str(row[0]).strip()
+        phone = row[1] if len(row) > 1 else None
+        if not name or name.lower() in NAME_HEADER_WORDS:
+            continue
+        if phone is not None and str(phone).strip().lower() in PHONE_HEADER_WORDS:
+            continue
+        students.append((name, phone))
+    return students
+
+
 def _extract_names_from_xlsx(file_bytes: bytes):
     import openpyxl
     ws = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True).active
-    names = []
-    for row in ws.iter_rows(values_only=True):
-        if row and row[0] is not None:
-            name = str(row[0]).strip()
-            if name and name.lower() not in NAME_HEADER_WORDS:
-                names.append(name)
-    return names
+    return _rows_to_students(ws.iter_rows(values_only=True))
 
 
 def _extract_names_from_csv(file_bytes: bytes):
-    names = []
-    for row in csv.reader(io.StringIO(file_bytes.decode("utf-8", errors="ignore"))):
-        if row:
-            name = row[0].strip()
-            if name and name.lower() not in NAME_HEADER_WORDS:
-                names.append(name)
-    return names
+    return _rows_to_students(csv.reader(io.StringIO(file_bytes.decode("utf-8-sig", errors="ignore"))))
 
 
 def _extract_names_from_pdf(file_bytes: bytes):
@@ -2615,13 +2826,151 @@ def _extract_names_from_pdf(file_bytes: bytes):
             for line in (page.extract_text() or "").split("\n"):
                 line = line.strip()
                 if line and line.lower() not in NAME_HEADER_WORDS:
-                    names.append(line)
+                    names.append((line, None))
     return names
+
+
+# ======================================================================
+# Whole-school phone numbers: download a list, fill it in, send it back
+# ======================================================================
+
+pending_phone_upload = set()  # admin ids we are waiting for a filled-in list from
+PHONE_FILE_HEADER = ["ID", "Class / ክፍል", "Name / ስም", "Phone / ስልክ"]
+
+
+def build_phone_template():
+    """Returns (xlsx bytes, number of students)."""
+    import openpyxl
+    from openpyxl.styles import Font
+    rows = fetchall("SELECT id, name, section_id, phone FROM students")
+    paths = {sid: get_section_path(sid) or "" for sid in {r["section_id"] for r in rows}}
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(PHONE_FILE_HEADER)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    ordered = sorted(rows, key=lambda r: (paths[r["section_id"]], r["name"]))
+    for i, r in enumerate(ordered, start=2):
+        ws.append([r["id"], paths[r["section_id"]], r["name"], r["phone"]])
+        ws.cell(i, 2).data_type = "s"
+        ws.cell(i, 3).data_type = "s"  # a name is never a formula
+        ws.cell(i, 4).number_format = "@"  # text, so the leading 0 is kept
+    for col, width in zip("ABCD", (8, 30, 32, 18)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue(), len(rows)
+
+
+def is_phone_file(file_bytes: bytes) -> bool:
+    import openpyxl
+    ws = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True).active
+    first = next(ws.iter_rows(values_only=True), ())
+    return [str(v) for v in first[:4]] == PHONE_FILE_HEADER
+
+
+def apply_phone_file(file_bytes: bytes):
+    """Updates phones of EXISTING students only. A row is saved only when its ID
+    and name both match the database."""
+    import openpyxl
+    ws = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True).active
+    known = {r["id"]: r for r in fetchall("SELECT id, name, phone FROM students")}
+    result = {"rows": 0, "saved": 0, "same": 0, "blank": 0, "problems": [], "shared": 0}
+    updates, listed = {}, set()
+    for number, row in enumerate(ws.iter_rows(values_only=True), start=1):
+        row = list(row or ()) + [None] * 4
+        sid, name, raw = row[0], str(row[2] or "").strip(), row[3]
+        if all(v is None for v in row) or (number == 1 and str(sid).strip().upper() == "ID"):
+            continue
+        result["rows"] += 1
+        try:
+            sid = int(sid)
+        except (TypeError, ValueError):
+            result["problems"].append((number, name, "missing or wrong ID"))
+            continue
+        student = known.get(sid)
+        if not student or student["name"].strip().casefold() != name.casefold():
+            result["problems"].append((number, name, "ID and name don't match any student"))
+            continue
+        if raw is None or not str(raw).strip():
+            result["blank"] += 1
+            continue
+        phone = clean_phone(raw)
+        if not phone:
+            result["problems"].append((number, name, f"unreadable phone: {raw}"))
+            continue
+        listed.add(sid)
+        if phone_key(phone) == phone_key(student["phone"]):
+            result["same"] += 1
+        else:
+            updates[sid] = phone
+    if updates:
+        conn = db()  # one connection for all rows: much faster with thousands
+        try:
+            for sid, phone in updates.items():
+                conn.execute("UPDATE students SET phone = ?, phone_self = 0 WHERE id = ?", (phone, sid))
+            conn.commit()
+        finally:
+            conn.close()
+    result["saved"] = len(updates)
+    counts = {}
+    phones = fetchall("SELECT id, phone FROM students WHERE phone IS NOT NULL")
+    for r in phones:
+        counts[phone_key(r["phone"])] = counts.get(phone_key(r["phone"]), 0) + 1
+    result["shared"] = sum(1 for r in phones if r["id"] in listed and counts[phone_key(r["phone"])] > 1)
+    return result
+
+
+async def btn_phone_file(update, context):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    lang = get_lang(uid)
+    data, count = build_phone_template()
+    if not count:
+        await update.message.reply_text(tr(lang, "no_names_found"))
+        return
+    pending_phone_upload.add(uid)
+    await update.message.reply_document(document=io.BytesIO(data), filename=f"student_phones_{today_iso()}.xlsx")
+    await update.message.reply_text(tr(lang, "phones_template", n=count), reply_markup=cancel_menu(lang))
+
+
+async def handle_phone_upload(update, context):
+    uid = update.effective_user.id
+    lang = get_lang(uid)
+    msg = update.message
+    if not (msg.document.file_name or "").lower().endswith(".xlsx"):
+        await msg.reply_text(tr(lang, "phones_need_xlsx"))
+        return
+    tg_file = await msg.document.get_file()
+    file_bytes = bytes(await tg_file.download_as_bytearray())
+    try:
+        r = apply_phone_file(file_bytes)
+    except Exception as e:
+        await msg.reply_text(tr(lang, "file_read_failed", err=e))
+        return
+    if not r["rows"]:
+        await msg.reply_text(tr(lang, "phones_not_template"))
+        return
+    pending_phone_upload.discard(uid)
+    await msg.reply_text(tr(lang, "phones_result", saved=r["saved"], same=r["same"], blank=r["blank"],
+                            bad=len(r["problems"]), shared=r["shared"]), reply_markup=main_menu(uid))
+    if r["problems"]:
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(["row", "name", "problem"])
+        writer.writerows(r["problems"])
+        await msg.reply_document(document=io.BytesIO(out.getvalue().encode("utf-8-sig")),
+                                 filename="phone_problems.csv", caption=tr(lang, "phones_problems"))
 
 
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     lang = get_lang(uid)
+    if uid in pending_phone_upload and is_admin(uid):
+        await handle_phone_upload(update, context)
+        return
     pending = pending_bulk_upload.get(uid)
     if not pending:
         return
@@ -2635,6 +2984,9 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg_file = await document.get_file()
     file_bytes = bytes(await tg_file.download_as_bytearray())
     try:
+        if ext == "xlsx" and is_phone_file(file_bytes):
+            await update.message.reply_text(tr(lang, "phones_wrong_button"))
+            return
         names = {"xlsx": _extract_names_from_xlsx, "csv": _extract_names_from_csv,
                  "pdf": _extract_names_from_pdf}[ext](file_bytes)
     except Exception as e:
@@ -2644,10 +2996,17 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(tr(lang, "no_names_found"))
         return
 
-    added = [(n, create_student(pending["section_id"], n)) for n in names]
+    added, bad_phones = [], []
+    for name, raw in names:
+        phone = clean_phone(raw)
+        if not phone and raw is not None and str(raw).strip():
+            bad_phones.append(name)
+        added.append((name, create_student(pending["section_id"], name, phone)))
     pending_bulk_upload.pop(uid, None)
     text = tr(lang, "students_added_head", n=len(added), path=H(pending["path"])) + "\n"
     text += "\n".join(f"  • {H(n)} — <code>{c}</code>" for n, c in added)
+    if bad_phones:
+        text += "\n\n" + tr(lang, "upload_bad_phones", names=H(", ".join(bad_phones)))
     await reply_chunks(update.message, text, parse_mode="HTML", reply_markup=main_menu(uid))
 
 
@@ -2750,8 +3109,7 @@ async def btn_pending_teachers(update, context):
             reply_markup=approval_keyboard(lang, r["telegram_id"]))
     for c in claims:
         await update.message.reply_text(
-            tr(lang, "admin_student_claim", tg_name=c["tg_name"], student=c["student_name"],
-               path=get_section_path(c["section_id"])),
+            claim_text(lang, c["student_id"]),
             reply_markup=claim_keyboard(lang, c["student_id"]))
 
 
@@ -2893,6 +3251,7 @@ async def btn_excuse(update, context):
 BUTTON_HANDLERS = {
     "add_class": btn_add_class, "bulk_classes": btn_bulk_classes, "edit_class": btn_edit_class,
     "del_class": btn_del_class, "add_student": btn_add_student, "bulk_students": btn_bulk_students,
+    "phone_file": btn_phone_file,
     "edit_student": btn_edit_student, "del_student": btn_del_student,
     "pending_teachers": btn_pending_teachers, "assign_teacher": btn_assign_teacher,
     "list_classes": btn_list_classes, "list_students": btn_list_students,
@@ -2925,9 +3284,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     flow = context.user_data.get("flow")
     if flow:
         await handle_flow(update, context, flow, text)
+    elif context.user_data.get("join_stid") and role_of(uid) == "none":
+        lang = get_lang(uid)
+        await update.message.reply_text(tr(lang, "must_share_phone"), reply_markup=share_phone_menu(lang))
 
 
-ADMIN_FLOWS = {"addclass", "bulkclasses", "editclass", "editstudent_rename", "addstudent", "addadmin", "announce"}
+ADMIN_FLOWS = {"addclass", "bulkclasses", "editclass", "editstudent_rename", "editstudent_phone", "addstudent",
+               "studentphone", "addadmin", "announce"}
 STAFF_FLOWS = {"examnew", "examscores", "examedit", "examsetmax", "note", "matupload"}
 
 
@@ -3019,9 +3382,32 @@ async def handle_flow(update, context, flow, text):
 
     if action == "addstudent":
         code = create_student(data["section_id"], text)
-        clear_flow(context)
         await msg.reply_text(tr(lang, "student_added", name=H(text), path=H(data["path"]), code=code),
-                             parse_mode="HTML", reply_markup=main_menu(uid))
+                             parse_mode="HTML")
+        # the student is already saved; the phone number is an optional extra step
+        stid = fetchone("SELECT id FROM students WHERE link_code = ?", (code,))["id"]
+        set_flow(context, "studentphone", 0, student_id=stid, name=text)
+        await msg.reply_text(tr(lang, "ask_student_phone", name=text), reply_markup=skip_menu(lang))
+        return
+
+    if action in ("studentphone", "editstudent_phone"):
+        stid, name = data["student_id"], data["name"]
+        if not fetchone("SELECT 1 FROM students WHERE id = ?", (stid,)):
+            reply = tr(lang, "student_gone")
+        elif action == "studentphone" and text in SKIP_LABEL.values():
+            reply = tr(lang, "phone_skipped")
+        elif action == "editstudent_phone" and text == "-":
+            set_student_phone(stid, None)
+            reply = tr(lang, "phone_removed", name=name)
+        else:
+            phone = clean_phone(text)
+            if not phone:
+                await msg.reply_text(tr(lang, "bad_phone"))
+                return
+            set_student_phone(stid, phone)
+            reply = phone_saved_text(lang, stid, name, phone)
+        clear_flow(context)
+        await msg.reply_text(reply, reply_markup=main_menu(uid))
         return
 
     # ---------------- admins ----------------
@@ -3276,7 +3662,11 @@ async def cb_lang(update, context, query, uid, lang, parts):
     new = parts[1] if parts[1] in ("am", "en") else "am"
     set_lang(uid, new)
     await query.answer()
-    await query.message.reply_text(tr(new, "language_set"), reply_markup=main_menu(uid))
+    menu = main_menu(uid)
+    if menu is None and query.message.chat.type == "private" and \
+            not fetchone("SELECT 1 FROM student_claims WHERE chat_id = ?", (uid,)):
+        menu = share_phone_menu(new)
+    await query.message.reply_text(tr(new, "language_set"), reply_markup=menu)
 
 
 async def cb_treg(update, context, query, uid, lang, parts):
@@ -3417,6 +3807,7 @@ async def cb_sec(update, context, query, uid, lang, parts):
         await msg.reply_text(tr(lang, "ask_student_name", path=path), reply_markup=cancel_kb)
 
     elif action == "bulkstudents":
+        pending_phone_upload.discard(uid)
         pending_bulk_upload[uid] = {"section_id": sid, "path": path}
         await msg.reply_text(tr(lang, "upload_ready", path=path))
 
@@ -3506,14 +3897,18 @@ async def cb_stu(update, context, query, uid, lang, parts):
 
     if action == "studentcode":
         gc = fetchone("SELECT COUNT(*) AS c FROM parent_links WHERE student_id = ?", (stid,))["c"]
-        await msg.reply_text(student_code_text(lang, student["name"], student["link_code"], gc),
-                             parse_mode="HTML", reply_markup=main_menu(uid))
+        text = student_code_text(lang, student["name"], student["link_code"], gc)
+        phone = fetchone("SELECT phone FROM students WHERE id = ?", (stid,))["phone"]
+        if phone:
+            text += f"\n📱 {H(phone)}"
+        await msg.reply_text(text, parse_mode="HTML", reply_markup=main_menu(uid))
     elif action == "delstudent":
         await ask_delete_student(msg, lang, stid)
     elif action == "editstudent":
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton(tr(lang, "btn_rename"), callback_data=f"ed:rename:{stid}")],
             [InlineKeyboardButton(tr(lang, "btn_move"), callback_data=f"ed:move:{stid}")],
+            [InlineKeyboardButton(tr(lang, "btn_phone"), callback_data=f"ed:phone:{stid}")],
             [InlineKeyboardButton(tr(lang, "btn_unlink"), callback_data=f"ed:unlink:{stid}")]])
         await msg.reply_text(tr(lang, "student_what_do", name=student["name"]), reply_markup=kb)
 
@@ -3534,8 +3929,16 @@ async def cb_ed(update, context, query, uid, lang, parts):
             await query.message.reply_text(tr(lang, "student_not_linked"), reply_markup=main_menu(uid))
             return
         execute("DELETE FROM student_links WHERE student_id = ?", (stid,))
+        # otherwise a wrong person could get straight back in with the number they saved
+        execute("UPDATE students SET phone = NULL, phone_self = 0 WHERE id = ? AND phone_self = 1", (stid,))
         await safe_send(context.bot, link["chat_id"], tr(get_lang(link["chat_id"]), "student_unlinked_user"))
         await query.message.reply_text(tr(lang, "student_unlinked_admin", name=student["name"]), reply_markup=main_menu(uid))
+        return
+    if act == "phone":
+        current = fetchone("SELECT phone FROM students WHERE id = ?", (stid,))["phone"]
+        set_flow(context, "editstudent_phone", 0, student_id=stid, name=student["name"])
+        await query.message.reply_text(tr(lang, "ask_new_phone", name=student["name"], phone=current or "—"),
+                                       reply_markup=cancel_menu(lang))
         return
     if act == "rename":
         set_flow(context, "editstudent_rename", 0, student_id=stid, old_name=student["name"])
@@ -3761,7 +4164,97 @@ async def cb_sj(update, context, query, uid, lang, parts):
             fetchone("SELECT 1 FROM student_claims WHERE student_id = ?", (stid,)):
         await query.answer(tr(lang, "name_taken"), show_alert=True)
         return
-    tg_name = f"{user.full_name} @{user.username}" if user.username else user.full_name
+    # nothing is linked or saved until they share their own number
+    context.user_data["join_stid"] = stid
+    path = get_section_path(s["section_id"])
+    await query.answer()
+    await query.edit_message_text(tr(lang, "join_warning", name=s["name"], path=path))
+    await query.message.reply_text(tr(lang, "must_share_phone"), reply_markup=share_phone_menu(lang))
+
+
+async def finish_link_join(update, context, stid: int):
+    """The student picked a name from the class link and has now shared their number."""
+    msg = update.message
+    user = update.effective_user
+    uid = user.id
+    lang = get_lang(uid)
+    context.user_data.pop("join_stid", None)
+    s = fetchone("SELECT name, section_id, phone FROM students WHERE id = ?", (stid,))
+    if not s:
+        await msg.reply_text(tr(lang, "student_gone"), reply_markup=share_phone_menu(lang))
+        return
+    if fetchone("SELECT 1 FROM student_links WHERE student_id = ?", (stid,)) or \
+            fetchone("SELECT 1 FROM student_claims WHERE student_id = ?", (stid,)):
+        await msg.reply_text(tr(lang, "name_taken"), reply_markup=share_phone_menu(lang))
+        return
+    phone = clean_phone(msg.contact.phone_number) or msg.contact.phone_number
+    key = phone_key(phone)
+    differs = bool(s["phone"]) and phone_key(s["phone"]) != key
+    used_elsewhere = any(r["id"] != stid for r in students_with_phone(key))
+    conflict = differs or used_elsewhere
+
+    if conflict or LINK_APPROVAL:
+        try:
+            execute("INSERT INTO student_claims (student_id, chat_id, name, requested_at, phone) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (stid, uid, telegram_name(user), now_eat().isoformat(timespec="seconds"), phone))
+        except Exception:
+            await msg.reply_text(tr(lang, "name_taken"), reply_markup=share_phone_menu(lang))
+            return
+        await msg.reply_text(tr(lang, "phone_conflict_sent", name=s["name"]), reply_markup=ReplyKeyboardRemove())
+        for aid in get_admin_ids():
+            alang = get_lang(aid)
+            await safe_send(context.bot, aid, claim_text(alang, stid), reply_markup=claim_keyboard(alang, stid))
+        return
+
+    try:
+        execute("INSERT INTO student_links (student_id, chat_id) VALUES (?, ?)", (stid, uid))
+    except Exception:
+        await msg.reply_text(tr(lang, "name_taken"), reply_markup=share_phone_menu(lang))
+        return
+    if not s["phone"]:
+        execute("UPDATE students SET phone = ?, phone_self = 1 WHERE id = ?", (phone, stid))
+    await welcome_linked_student(context, msg, user, lang, stid, s["name"], s["section_id"], phone)
+
+
+def claim_text(lang, stid: int) -> str:
+    c = fetchone("""
+        SELECT student_claims.name AS tg_name, student_claims.phone AS new_phone,
+               students.name AS student_name, students.section_id, students.phone AS saved_phone
+        FROM student_claims JOIN students ON student_claims.student_id = students.id
+        WHERE students.id = ?
+    """, (stid,))
+    text = tr(lang, "admin_student_claim", tg_name=c["tg_name"], student=c["student_name"],
+              path=get_section_path(c["section_id"]))
+    if c["new_phone"]:
+        key = phone_key(c["new_phone"])
+        text += "\n" + tr(lang, "claim_phone_line", phone=c["new_phone"])
+        if (c["saved_phone"] and phone_key(c["saved_phone"]) != key) or \
+                any(r["id"] != stid for r in students_with_phone(key)):
+            text += "\n" + tr(lang, "claim_conflict_line")
+    return text
+
+
+async def welcome_linked_student(context, msg, user, lang, stid, name, section_id, phone):
+    path = get_section_path(section_id)
+    await msg.reply_text(tr(lang, "phone_linked_user", name=name, path=path),
+                         reply_markup=menu_for("student", lang))
+    for aid in get_admin_ids():
+        alang = get_lang(aid)
+        text = tr(alang, "phone_linked_admin", student=name, path=path, tg_name=telegram_name(user))
+        text += "\n" + tr(alang, "claim_phone_line", phone=phone)
+        await safe_send(context.bot, aid, text, reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton(tr(alang, "btn_unlink"), callback_data=f"ed:unlink:{stid}")]]))
+
+
+async def submit_claim(context, query, user, lang, stid, s):
+    """Asks the admins to approve this Telegram account as student `stid`."""
+    uid = user.id
+    if fetchone("SELECT 1 FROM student_links WHERE student_id = ?", (stid,)) or \
+            fetchone("SELECT 1 FROM student_claims WHERE student_id = ?", (stid,)):
+        await query.answer(tr(lang, "name_taken"), show_alert=True)
+        return
+    tg_name = telegram_name(user)
     try:
         execute("INSERT INTO student_claims (student_id, chat_id, name, requested_at) VALUES (?, ?, ?, ?)",
                 (stid, uid, tg_name, now_eat().isoformat(timespec="seconds")))
@@ -3778,12 +4271,88 @@ async def cb_sj(update, context, query, uid, lang, parts):
     await query.edit_message_text(tr(lang, "student_claim_sent", name=s["name"]))
 
 
+def telegram_name(user) -> str:
+    return f"{user.full_name} @{user.username}" if user.username else user.full_name
+
+
+async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """A student shares a phone number with the button shown at /start."""
+    msg = update.message
+    user = update.effective_user
+    uid = user.id
+    lang = get_lang(uid)
+    contact = msg.contact
+    role = role_of(uid)
+    if role != "none":
+        await msg.reply_text(tr(lang, "contact_has_role"), reply_markup=main_menu(uid))
+        return
+    # a forwarded or hand-picked contact belongs to somebody else
+    if contact.user_id != uid:
+        await msg.reply_text(tr(lang, "contact_not_own"), reply_markup=share_phone_menu(lang))
+        return
+    if fetchone("SELECT 1 FROM student_claims WHERE chat_id = ?", (uid,)):
+        await msg.reply_text(tr(lang, "claim_pending"), reply_markup=ReplyKeyboardRemove())
+        return
+
+    stid = context.user_data.get("join_stid")
+    if stid:
+        await finish_link_join(update, context, stid)
+        return
+
+    key = phone_key(contact.phone_number)
+    matches = students_with_phone(key)
+    if not matches:
+        await msg.reply_text(tr(lang, "phone_not_found"), reply_markup=share_phone_menu(lang))
+        return
+    free_ids = {r["id"] for r in matches
+                if not fetchone("SELECT 1 FROM student_links WHERE student_id = ?", (r["id"],))
+                and not fetchone("SELECT 1 FROM student_claims WHERE student_id = ?", (r["id"],))}
+    free = [r for r in matches if r["id"] in free_ids]
+    if not free:
+        await msg.reply_text(tr(lang, "phone_taken"), reply_markup=share_phone_menu(lang))
+        return
+
+    # several students share the number: unclear, so the admin decides
+    if len(matches) > 1:
+        context.user_data["phone_key"] = key
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(
+            f"{r['name']} — {get_section_path(r['section_id'])}", callback_data=f"sp:{r['id']}")] for r in free])
+        await msg.reply_text(tr(lang, "phone_pick_name"), reply_markup=kb)
+        return
+
+    student = free[0]
+    try:
+        execute("INSERT INTO student_links (student_id, chat_id) VALUES (?, ?)", (student["id"], uid))
+    except Exception:
+        await msg.reply_text(tr(lang, "phone_taken"), reply_markup=share_phone_menu(lang))
+        return
+    await welcome_linked_student(context, msg, user, lang, student["id"], student["name"],
+                                 student["section_id"], student["phone"])
+
+
+async def cb_sp(update, context, query, uid, lang, parts):
+    """A student picks their name when several records share their number."""
+    stid = int(parts[1])
+    if role_of(uid) != "none":
+        await query.answer(tr(lang, "student_join_blocked"), show_alert=True)
+        return
+    if fetchone("SELECT 1 FROM student_claims WHERE chat_id = ?", (uid,)):
+        await query.answer(tr(lang, "claim_pending"), show_alert=True)
+        return
+    s = fetchone("SELECT name, section_id, phone FROM students WHERE id = ?", (stid,))
+    key = context.user_data.get("phone_key")
+    if not s or not key or phone_key(s["phone"]) != key:
+        await query.answer(tr(lang, "phone_share_again"), show_alert=True)
+        return
+    await submit_claim(context, query, update.effective_user, lang, stid, s)
+
+
 async def cb_scl(update, context, query, uid, lang, parts):
     if not is_admin(uid):
         await query.answer(tr(lang, "admins_only_alert"), show_alert=True)
         return
     act, stid = parts[1], int(parts[2])
-    claim = fetchone("SELECT chat_id, name FROM student_claims WHERE student_id = ?", (stid,))
+    claim = fetchone("SELECT chat_id, name, phone FROM student_claims WHERE student_id = ?", (stid,))
     student = fetchone("SELECT name FROM students WHERE id = ?", (stid,))
     if not claim or not student:
         await query.answer(tr(lang, "request_handled"), show_alert=True)
@@ -3794,6 +4363,8 @@ async def cb_scl(update, context, query, uid, lang, parts):
     execute("DELETE FROM student_claims WHERE student_id = ?", (stid,))
     if act == "ok":
         execute("INSERT INTO student_links (student_id, chat_id) VALUES (?, ?) ON CONFLICT DO NOTHING", (stid, cid))
+        if claim["phone"]:
+            execute("UPDATE students SET phone = ?, phone_self = 1 WHERE id = ?", (claim["phone"], stid))
         await query.edit_message_text(tr(lang, "student_approved_admin", name=student["name"], tg_name=claim["name"]))
         await safe_send(context.bot, cid, tr(clang, "student_approved_user", name=student["name"]),
                         reply_markup=menu_for("student", clang))
@@ -3831,7 +4402,7 @@ async def cb_exx(update, context, query, uid, lang, parts):
 
 
 CB_HANDLERS = {
-    "mat": cb_mat, "inv": cb_inv, "sj": cb_sj, "scl": cb_scl, "exx": cb_exx,
+    "mat": cb_mat, "inv": cb_inv, "sj": cb_sj, "sp": cb_sp, "scl": cb_scl, "exx": cb_exx,
     "lang": cb_lang, "treg": cb_treg, "tapp": cb_tapp, "att": cb_att, "attsubmit": cb_att,
     "sec": cb_sec, "tch": cb_tch, "stu": cb_stu, "ed": cb_ed, "del": cb_del, "fmt": cb_fmt,
     "nt": cb_nt, "ann": cb_ann, "exc": cb_exc, "exm": cb_exm,
@@ -3882,6 +4453,7 @@ def main():
         app.add_handler(CommandHandler(name, fn))
 
     app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(MessageHandler(filters.CONTACT & filters.ChatType.PRIVATE, on_contact))
     app.add_handler(MessageHandler(
         filters.Document.ALL | filters.PHOTO | filters.VIDEO | filters.AUDIO, on_media))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
