@@ -672,6 +672,15 @@ STR.update({
         "am": "⚠️ የእነዚህ ተማሪዎች ስልክ ቁጥር ስላልተነበበ አልተቀመጠም፦ {names}",
         "en": "⚠️ These students were added without a phone because the number couldn't be read: {names}"},
     "btn_phone": {"am": "📱 ስልክ ቁጥር", "en": "📱 Phone number"},
+    "pcodes_pick": {"am": "የትኛውን ክፍል የወላጅ ኮዶች ማውጣት ይፈልጋሉ?", "en": "Which class's parent codes do you want?"},
+    "pcodes_all": {"am": "🏫 ሁሉም ክፍሎች", "en": "🏫 All classes"},
+    "pcodes_format": {"am": "በየትኛው ቅርጸት?", "en": "Which format?"},
+    "links_ready": {
+        "am": "🖨 የ{n} ክፍሎች ሊንኮች ተዘጋጅተዋል (አንድ ክፍል በአንድ ገጽ)። እያንዳንዱን ገጽ ለክፍሉ ተማሪዎች ብቻ ይስጡ።",
+        "en": "🖨 Links for {n} classes are ready (one class per page). Give each page only to that class."},
+    "links_no_font": {
+        "am": "⚠️ የአማርኛ ፊደል ስላልተዘጋጀ PDF በእንግሊዝኛ ነው፤ በአማርኛ የተጻፉ የክፍል ስሞች ላይታዩ ይችላሉ። PDF_FONT_PATH ያዘጋጁ።",
+        "en": "⚠️ No Amharic font is set up, so class names written in Amharic may not show. Set PDF_FONT_PATH."},
     "which_teacher_remove": {"am": "የትኛውን መምህር ማስወገድ ይፈልጋሉ?", "en": "Which teacher do you want to remove?"},
     "confirm_del_teacher": {
         "am": "⚠️ {name} ይወገድ? ከሁሉም ክፍሎች ({n}) ይነሳል፤ የመምህር መዳረሻውንም ያጣል።\nየተመዘገበ ክትትል፣ የፈተና ውጤትና ማቴሪያል አይጠፋም።",
@@ -726,6 +735,23 @@ for _lang in ("am", "en"):
         "/addstudent Path | Student Name\n", "/addstudent Path | Student Name | Phone\n")
 
 
+# ---- gender-neutral Amharic (the bot does not know a student's gender) ----
+for _key, _text in {
+    "notify_absent": "❌ ውድ ወላጅ/አሳዳጊ፣ የ{name} ከትምህርት መቅረት ዛሬ ({date}) በ{path} ተመዝግቧል።\n\nእባክዎ ስለ ሁኔታው ያጣሩ። ምክንያቱን ለማሳወቅ '📝 ምክንያት አስገባ' የሚለውን ቁልፍ ይጫኑ። እናመሰግናለን።",
+    "notify_late": "🕒 ውድ ወላጅ/አሳዳጊ፣ የ{name} መዘግየት ዛሬ ({date}) በ{path} ተመዝግቧል።\n\nበሰዓቱ ለመድረስ የእርስዎ ማስታወስ ይረዳል። እናመሰግናለን።",
+    "notify_back": "✅ ውድ ወላጅ/አሳዳጊ፣ የ{name} ዛሬ ({date}) ክትትል ተስተካክሏል፤ አሁን በትምህርት ቤት መገኘት ተመዝግቧል። ለተፈጠረው ግራ መጋባት ይቅርታ እንጠይቃለን።",
+    "notify_low": "⚠️ ማሳሰቢያ፦ የ{name} የዚህ ወር የክትትል መጠን {pct}% ነው፤ ከሚጠበቀው {thr}% በታች ነው። በየቀኑ ትምህርት ቤት ለመገኘት የእርስዎ ድጋፍ አስፈላጊ ነው።",
+    "child_low": "⚠️ ከሚጠበቀው {thr}% በታች ነው። በየቀኑ ትምህርት ቤት ለመገኘት የእርስዎ ድጋፍ አስፈላጊ ነው።",
+    "link_ok": "✅ ተገናኝቷል! የ{name} መቅረት ወይም መዘግየት ሲመዘገብ እዚህ መልዕክት ይደርስዎታል።\n\nሌሎች የቤተሰብ አባላትም ተመሳሳዩን ኮድ በ /link በመላክ መገናኘት ይችላሉ።",
+}.items():
+    STR[_key]["am"] = _text
+# say "buttons" instead of "ምናሌ"
+for _entry in STR.values():
+    if "am" in _entry:
+        for _old, _new in (("ከምናሌው", "ከቁልፎቹ"), ("ምናሌውን", "ቁልፎቹን"), ("ምናሌ", "ቁልፎች")):
+            _entry["am"] = _entry["am"].replace(_old, _new)
+
+
 # ======================================================================
 # Reply-keyboard buttons
 # ======================================================================
@@ -746,6 +772,8 @@ BTN = {
     "results": {"am": "🎓 ውጤት ይመልከቱ", "en": "🎓 View Results"},
     "assign_teacher": {"am": "🔗 መምህር መድብ", "en": "🔗 Assign Teacher"},
     "del_teacher": {"am": "🗑 መምህር አስወግድ", "en": "🗑 Remove Teacher"},
+    "print_links": {"am": "🖨 የክፍል ሊንኮች አትም", "en": "🖨 Print Class Links"},
+    "parent_codes": {"am": "📋 የወላጅ ኮዶች (Excel/PDF)", "en": "📋 Parent Codes (Excel/PDF)"},
     "list_classes": {"am": "📚 ክፍሎችን ዘርዝር", "en": "📚 List Classes"},
     "list_students": {"am": "🧑‍🤝‍🧑 ተማሪዎችን ዘርዝር", "en": "🧑‍🤝‍🧑 List Students"},
     "student_code": {"am": "🔑 የተማሪ ኮድ", "en": "🔑 Student Code"},
@@ -771,7 +799,7 @@ ROLE_LAYOUT = {
         ["pending_teachers", "assign_teacher"], ["invite_link", "list_classes"],
         ["list_students", "student_code"], ["absentees", "weekly"],
         ["monthly", "export"], ["announce", "exams"], ["my_classes", "notes"],
-        ["materials", "add_admin"], ["phone_file", "del_teacher"], ["language", "cancel"],
+        ["materials", "add_admin"], ["phone_file", "del_teacher"], ["print_links", "parent_codes"], ["language", "cancel"],
     ],
     "teacher": [
         ["my_classes", "exams"], ["materials", "notes"],
@@ -3097,6 +3125,161 @@ async def btn_assign_teacher(update, context):
     await update.message.reply_text(tr(lang, "which_teacher"), reply_markup=build_teacher_picker(teachers, "assignteacher"))
 
 
+LINK_SHEET_TEXT = {
+    "am": {"title": "የተማሪዎች መቀላቀያ ሊንክ",
+           "steps": ["1. በስልክዎ ካሜራ QR ኮዱን ስካን ያድርጉ ወይም ሊንኩን ይክፈቱ።", "2. START ይጫኑ።",
+                     "3. የራስዎን ስም ብቻ ይምረጡ።", "4. የራስዎን ስልክ ቁጥር ያጋሩ (ግዴታ)።"],
+           "warn": "ማስጠንቀቂያ፦ የሌላ ተማሪ ስም መጠቀም በጥብቅ የተከለከለ ነው። ይህ ወረቀት ለዚህ ክፍል ተማሪዎች ብቻ ነው።"},
+    "en": {"title": "Student joining link",
+           "steps": ["1. Scan the QR code with your phone camera, or open the link.", "2. Tap START.",
+                     "3. Pick ONLY your own name.", "4. Share your own phone number (required)."],
+           "warn": "WARNING: Using another student's name is strictly forbidden. This sheet is only for this class."},
+}
+
+
+def build_links_pdf(bot_username: str, lang):
+    """One printable page per class that has students. Returns (pdf bytes, pages, font name)."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    from reportlab.graphics.shapes import Drawing
+
+    font, text_lang = _pdf_font(lang)
+    words = LINK_SHEET_TEXT[text_lang]
+    big = ParagraphStyle("b", fontName=font, fontSize=26, leading=34, alignment=1, spaceAfter=8)
+    mid = ParagraphStyle("m", fontName=font, fontSize=16, leading=24, alignment=1)
+    step = ParagraphStyle("s", fontName=font, fontSize=13, leading=22)
+    link_style = ParagraphStyle("l", fontName="Helvetica", fontSize=11, leading=16, alignment=1)
+    warn = ParagraphStyle("w", fontName=font, fontSize=13, leading=20, alignment=1,
+                          borderWidth=2, borderColor=colors.red, borderPadding=10, textColor=colors.red)
+    story, pages = [], 0
+    with_students = {r["section_id"] for r in fetchall("SELECT DISTINCT section_id FROM students")}
+    for section in get_all_sections():
+        sid = section["section_id"]
+        if sid not in with_students:
+            continue
+        link = f"https://t.me/{bot_username}?start=class_{get_class_invite_token(sid)}"
+        qr = QrCodeWidget(link)
+        x0, y0, x1, y1 = qr.getBounds()
+        size = 240
+        drawing = Drawing(size, size, transform=[size / (x1 - x0), 0, 0, size / (y1 - y0), 0, 0])
+        drawing.add(qr)
+        drawing.hAlign = "CENTER"
+        if pages:
+            story.append(PageBreak())
+        pages += 1
+        story += [Paragraph(html.escape(get_section_path(sid)), big), Paragraph(words["title"], mid),
+                  Spacer(1, 18), drawing, Spacer(1, 12), Paragraph(html.escape(link), link_style), Spacer(1, 24)]
+        story += [Paragraph(t, step) for t in words["steps"]]
+        story += [Spacer(1, 30), Paragraph(words["warn"], warn)]
+    if not pages:
+        return None, 0, font
+    bio = io.BytesIO()
+    SimpleDocTemplate(bio, pagesize=A4).build(story)
+    return bio.getvalue(), pages, font
+
+
+async def btn_print_links(update, context):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    lang = get_lang(uid)
+    try:
+        data, pages, font = build_links_pdf(context.bot.username, lang)
+    except Exception as e:
+        await update.message.reply_text(tr(lang, "export_failed", err=e))
+        return
+    if not pages:
+        await update.message.reply_text(tr(lang, "no_names_found"), reply_markup=main_menu(uid))
+        return
+    text = tr(lang, "links_ready", n=pages)
+    if font == "Helvetica":
+        text += "\n" + tr(lang, "links_no_font")
+    await update.message.reply_document(document=io.BytesIO(data), filename=f"class_links_{today_iso()}.pdf",
+                                        caption=text)
+
+
+def parent_code_rows(bot_username: str, section_id: int):
+    """[class, student name, parent code, parent link]; section_id 0 = whole school."""
+    sections = [s["section_id"] for s in get_all_sections()] if section_id == 0 else [section_id]
+    rows = []
+    for sid in sections:
+        path = get_section_path(sid)
+        for r in fetchall("SELECT name, link_code FROM students WHERE section_id = ? ORDER BY name", (sid,)):
+            rows.append([path, r["name"], r["link_code"], f"https://t.me/{bot_username}?start={r['link_code']}"])
+    return rows
+
+
+def _parent_code_header(lang):
+    return ["ክፍል", "የተማሪ ስም", "የወላጅ ኮድ", "የወላጅ ሊንክ"] if lang == "am" else \
+        ["Class", "Student name", "Parent code", "Parent link"]
+
+
+def build_parent_codes_xlsx(rows, lang) -> bytes:
+    import openpyxl
+    from openpyxl.styles import Font
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(_parent_code_header(lang))
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for i, row in enumerate(rows, start=2):
+        ws.append(row)
+        for col in (1, 2, 3):
+            ws.cell(i, col).data_type = "s"  # text, never a formula or a number
+    for col, width in zip("ABCD", (28, 32, 14, 55)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def build_parent_codes_pdf(rows, lang) -> bytes:
+    font, text_lang = _pdf_font(lang)
+    title = "የወላጅ ኮዶች" if text_lang == "am" else "Parent codes"
+    return _render_pdf(title, [_parent_code_header(text_lang)] + rows, font, landscape_mode=True)
+
+
+async def btn_parent_codes(update, context):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    lang = get_lang(uid)
+    buttons = [[InlineKeyboardButton(tr(lang, "pcodes_all"), callback_data="pc:pick:0")]]
+    buttons += [[InlineKeyboardButton(get_section_path(s["section_id"]),
+                                      callback_data=f"pc:pick:{s['section_id']}")] for s in get_all_sections()]
+    await update.message.reply_text(tr(lang, "pcodes_pick"), reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def cb_pc(update, context, query, uid, lang, parts):
+    if not is_admin(uid):
+        await query.answer(tr(lang, "admins_only_alert"), show_alert=True)
+        return
+    act, sid = parts[1], int(parts[2])
+    if act == "pick":
+        await query.answer()
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("📗 Excel", callback_data=f"pc:xlsx:{sid}"),
+                                    InlineKeyboardButton("📕 PDF", callback_data=f"pc:pdf:{sid}")]])
+        await query.message.reply_text(tr(lang, "pcodes_format"), reply_markup=kb)
+        return
+    await query.answer(tr(lang, "preparing"))
+    rows = parent_code_rows(context.bot.username, sid)
+    if not rows:
+        await query.message.reply_text(tr(lang, "no_names_found"))
+        return
+    try:
+        data = (build_parent_codes_xlsx if act == "xlsx" else build_parent_codes_pdf)(rows, lang)
+    except Exception as e:
+        await query.message.reply_text(tr(lang, "export_failed", err=e))
+        return
+    note = tr(lang, "links_no_font") if act == "pdf" and _pdf_font(lang)[0] == "Helvetica" else None
+    await query.message.reply_document(document=io.BytesIO(data),
+                                       filename=f"parent_codes_{today_iso()}.{act}", caption=note)
+
+
 async def btn_del_teacher(update, context):
     uid = update.effective_user.id
     if not is_admin(uid):
@@ -3291,6 +3474,8 @@ BUTTON_HANDLERS = {
     "edit_student": btn_edit_student, "del_student": btn_del_student,
     "pending_teachers": btn_pending_teachers, "assign_teacher": btn_assign_teacher,
     "del_teacher": btn_del_teacher,
+    "print_links": btn_print_links,
+    "parent_codes": btn_parent_codes,
     "list_classes": btn_list_classes, "list_students": btn_list_students,
     "student_code": btn_student_code, "absentees": btn_absentees, "weekly": btn_weekly,
     "monthly": btn_monthly, "export": btn_export, "announce": btn_announce,
@@ -4458,7 +4643,7 @@ async def cb_exx(update, context, query, uid, lang, parts):
 
 
 CB_HANDLERS = {
-    "mat": cb_mat, "inv": cb_inv, "sj": cb_sj, "sp": cb_sp, "scl": cb_scl, "exx": cb_exx,
+    "mat": cb_mat, "inv": cb_inv, "sj": cb_sj, "sp": cb_sp, "pc": cb_pc, "scl": cb_scl, "exx": cb_exx,
     "lang": cb_lang, "treg": cb_treg, "tapp": cb_tapp, "att": cb_att, "attsubmit": cb_att,
     "sec": cb_sec, "tch": cb_tch, "stu": cb_stu, "ed": cb_ed, "del": cb_del, "fmt": cb_fmt,
     "nt": cb_nt, "ann": cb_ann, "exc": cb_exc, "exm": cb_exm,
