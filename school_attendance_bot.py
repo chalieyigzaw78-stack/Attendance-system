@@ -672,6 +672,14 @@ STR.update({
         "am": "⚠️ የእነዚህ ተማሪዎች ስልክ ቁጥር ስላልተነበበ አልተቀመጠም፦ {names}",
         "en": "⚠️ These students were added without a phone because the number couldn't be read: {names}"},
     "btn_phone": {"am": "📱 ስልክ ቁጥር", "en": "📱 Phone number"},
+    "which_teacher_remove": {"am": "የትኛውን መምህር ማስወገድ ይፈልጋሉ?", "en": "Which teacher do you want to remove?"},
+    "confirm_del_teacher": {
+        "am": "⚠️ {name} ይወገድ? ከሁሉም ክፍሎች ({n}) ይነሳል፤ የመምህር መዳረሻውንም ያጣል።\nየተመዘገበ ክትትል፣ የፈተና ውጤትና ማቴሪያል አይጠፋም።",
+        "en": "⚠️ Remove {name}? They'll be taken off all their classes ({n}) and lose teacher access.\nSaved attendance, exam results and materials are kept."},
+    "teacher_removed_admin": {"am": "✅ {name} ተወግዷል።", "en": "✅ {name} was removed."},
+    "teacher_removed_user": {
+        "am": "የመምህር መዳረሻዎ ተወግዷል። ለበለጠ መረጃ አስተዳዳሪውን ያነጋግሩ።",
+        "en": "Your teacher access was removed. Please contact the admin for details."},
     "join_warning": {
         "am": "⛔️ ከባድ ማስጠንቀቂያ ⛔️\n\nየመረጡት ስም፦ {name}\nክፍል፦ {path}\n\nይህ ስም የእርስዎ ካልሆነ አሁኑኑ ያቁሙ! የሌላ ተማሪ ስም መጠቀም በጥብቅ የተከለከለ ነው፤ የትምህርት ቤት ቅጣት ያስከትላል።\n\nስልክ ቁጥርዎ ይቀመጣል፤ ትምህርት ቤቱም ያውቃል።\n\n✅ ስሙ የእርስዎ ከሆነ ከታች ያለውን 📱 ቁልፍ ይጫኑ (ግዴታ)።\n❌ ካልሆነ የክፍል ሊንኩን እንደገና ከፍተው የራስዎን ስም ይምረጡ።",
         "en": "⛔️ STRONG WARNING ⛔️\n\nName you picked: {name}\nClass: {path}\n\nIf this is NOT you, STOP now! Using another student's name is strictly forbidden and will lead to school disciplinary action.\n\nYour phone number will be saved and the school will be informed.\n\n✅ If this is you, tap the 📱 button below (required).\n❌ If not, open the class link again and pick your own name."},
@@ -737,6 +745,7 @@ BTN = {
     "materials": {"am": "📚 የጥናት ማቴሪያል", "en": "📚 Study Materials"},
     "results": {"am": "🎓 ውጤት ይመልከቱ", "en": "🎓 View Results"},
     "assign_teacher": {"am": "🔗 መምህር መድብ", "en": "🔗 Assign Teacher"},
+    "del_teacher": {"am": "🗑 መምህር አስወግድ", "en": "🗑 Remove Teacher"},
     "list_classes": {"am": "📚 ክፍሎችን ዘርዝር", "en": "📚 List Classes"},
     "list_students": {"am": "🧑‍🤝‍🧑 ተማሪዎችን ዘርዝር", "en": "🧑‍🤝‍🧑 List Students"},
     "student_code": {"am": "🔑 የተማሪ ኮድ", "en": "🔑 Student Code"},
@@ -762,7 +771,7 @@ ROLE_LAYOUT = {
         ["pending_teachers", "assign_teacher"], ["invite_link", "list_classes"],
         ["list_students", "student_code"], ["absentees", "weekly"],
         ["monthly", "export"], ["announce", "exams"], ["my_classes", "notes"],
-        ["materials", "add_admin"], ["phone_file"], ["language", "cancel"],
+        ["materials", "add_admin"], ["phone_file", "del_teacher"], ["language", "cancel"],
     ],
     "teacher": [
         ["my_classes", "exams"], ["materials", "notes"],
@@ -3088,6 +3097,33 @@ async def btn_assign_teacher(update, context):
     await update.message.reply_text(tr(lang, "which_teacher"), reply_markup=build_teacher_picker(teachers, "assignteacher"))
 
 
+async def btn_del_teacher(update, context):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    lang = get_lang(uid)
+    teachers = get_all_teachers()
+    if not teachers:
+        await update.message.reply_text(tr(lang, "no_teachers_yet"), reply_markup=main_menu(uid))
+        return
+    await update.message.reply_text(tr(lang, "which_teacher_remove"),
+                                    reply_markup=build_teacher_picker(teachers, "remove"))
+
+
+def remove_teacher(teacher_id: int, telegram_id: int):
+    conn = db()
+    try:
+        conn.execute("DELETE FROM teacher_sections WHERE teacher_id = ?", (teacher_id,))
+        conn.execute("DELETE FROM teachers WHERE id = ?", (teacher_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    # an attendance sheet they still have open must not be submittable any more
+    if not is_admin(telegram_id):
+        for token in [t for t, x in pending_attendance.items() if x["teacher_id"] == telegram_id]:
+            pending_attendance.pop(token, None)
+
+
 async def btn_pending_teachers(update, context):
     uid = update.effective_user.id
     if not is_admin(uid):
@@ -3254,6 +3290,7 @@ BUTTON_HANDLERS = {
     "phone_file": btn_phone_file,
     "edit_student": btn_edit_student, "del_student": btn_del_student,
     "pending_teachers": btn_pending_teachers, "assign_teacher": btn_assign_teacher,
+    "del_teacher": btn_del_teacher,
     "list_classes": btn_list_classes, "list_students": btn_list_students,
     "student_code": btn_student_code, "absentees": btn_absentees, "weekly": btn_weekly,
     "monthly": btn_monthly, "export": btn_export, "announce": btn_announce,
@@ -3854,9 +3891,28 @@ async def cb_tch(update, context, query, uid, lang, parts):
         await query.answer(tr(lang, "admins_only_alert"), show_alert=True)
         return
     await query.answer()
-    teacher = fetchone("SELECT name FROM teachers WHERE id = ?", (int(parts[2]),))
+    if parts[1] == "keep":
+        await query.edit_message_text(tr(lang, "cancelled"))
+        return
+    teacher_id = int(parts[2])
+    teacher = fetchone("SELECT name, telegram_id FROM teachers WHERE id = ?", (teacher_id,))
     if not teacher:
         await query.message.reply_text(tr(lang, "teacher_gone"), reply_markup=main_menu(uid))
+        return
+    if parts[1] == "remove":
+        n = fetchone("SELECT COUNT(*) AS c FROM teacher_sections WHERE teacher_id = ?", (teacher_id,))["c"]
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(tr(lang, "btn_yes_delete"), callback_data=f"tch:confirm:{teacher_id}")],
+            [InlineKeyboardButton(tr(lang, "btn_no"), callback_data="tch:keep")]])
+        await query.message.reply_text(tr(lang, "confirm_del_teacher", name=teacher["name"], n=n), reply_markup=kb)
+        return
+    if parts[1] == "confirm":
+        tid = teacher["telegram_id"]
+        remove_teacher(teacher_id, tid)
+        await query.edit_message_text(tr(lang, "teacher_removed_admin", name=teacher["name"]))
+        tlang = get_lang(tid)
+        await safe_send(context.bot, tid, tr(tlang, "teacher_removed_user"),
+                        reply_markup=main_menu(tid) or ReplyKeyboardRemove())
         return
     sections = get_all_sections()
     if not sections:
