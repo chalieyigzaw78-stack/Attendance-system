@@ -70,7 +70,10 @@ import csv
 import html
 import sqlite3
 import secrets
+import socket
 import threading
+import asyncio
+import time as _time_mod
 from datetime import datetime, date, time as dtime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from dotenv import load_dotenv
@@ -101,6 +104,24 @@ LOW_ATTENDANCE_PCT = float(os.environ.get("LOW_ATTENDANCE_PCT", "80"))
 PDF_FONT_PATH = os.environ.get("PDF_FONT_PATH", "").strip()
 # set LINK_APPROVAL=yes to make the admin approve every class-link join again
 LINK_APPROVAL = os.environ.get("LINK_APPROVAL", "").strip().lower() in ("1", "yes", "true", "on")
+
+# ---- Failover: run this bot on two machines at once (e.g. a PC + Render) ----
+# Only ONE copy may poll Telegram at a time. With FAILOVER=on, machines that
+# share the same DATABASE_URL compete for a "lease" row; the holder renews it
+# and is the ACTIVE bot. If it stops, another machine takes over within
+# LEASE_TTL_SECONDS. This REQUIRES DATABASE_URL (Postgres/Neon) -- a local
+# SQLite file cannot be seen by another machine.
+INSTANCE_ID = os.environ.get("INSTANCE_NAME") or f"{socket.gethostname()}-{os.getpid()}"
+FAILOVER_ENABLED = os.environ.get("FAILOVER", "").strip().lower() == "on"
+LEASE_RENEW_SECONDS = max(5, int(os.environ.get("LEASE_RENEW_SECONDS") or 10))
+LEASE_TTL_SECONDS = max(LEASE_RENEW_SECONDS * 3, int(os.environ.get("LEASE_TTL_SECONDS") or 30))
+if FAILOVER_ENABLED and not USE_POSTGRES:
+    raise SystemExit(
+        "FAILOVER=on needs DATABASE_URL (Postgres/Neon). "
+        "A local SQLite file cannot be shared between machines."
+    )
+is_leader = False
+_last_lease_ok = 0.0
 
 if USE_POSTGRES:
     import psycopg2
@@ -1058,6 +1079,47 @@ def init_db():
     print(f"[db] Using {'Postgres' if USE_POSTGRES else 'SQLite (' + DB_PATH + ')'}")
 
 
+def ensure_leader_table():
+    """Only called when FAILOVER_ENABLED (which requires Postgres)."""
+    if not FAILOVER_ENABLED:
+        return
+    conn = db()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS bot_leader (
+            id INTEGER PRIMARY KEY, holder TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)""")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def acquire_or_renew_lease():
+    """Atomic: succeeds only if we already hold the lease, or it has expired."""
+    conn = db()
+    try:
+        cur = conn.execute("""
+            INSERT INTO bot_leader (id, holder, expires_at)
+            VALUES (1, ?, now() + make_interval(secs => ?::double precision))
+            ON CONFLICT (id) DO UPDATE
+              SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+              WHERE bot_leader.holder = EXCLUDED.holder OR bot_leader.expires_at < now()
+            RETURNING holder
+        """, (INSTANCE_ID, LEASE_TTL_SECONDS))
+        rows = cur.fetchall()
+        conn.commit()
+        return len(rows) > 0
+    finally:
+        conn.close()
+
+
+def release_lease():
+    conn = db()
+    try:
+        conn.execute("UPDATE bot_leader SET expires_at = now() WHERE id = 1 AND holder = ?", (INSTANCE_ID,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # ======================================================================
 # Roles & language
 # ======================================================================
@@ -1699,12 +1761,16 @@ async def send_weekly_reports(bot, only_uid=None):
 
 
 async def job_weekly_report(context: ContextTypes.DEFAULT_TYPE):
+    if FAILOVER_ENABLED and not is_leader:
+        return
     if now_eat().weekday() != 4:  # Friday
         return
     await send_weekly_reports(context.bot)
 
 
 async def job_attendance_reminder(context: ContextTypes.DEFAULT_TYPE):
+    if FAILOVER_ENABLED and not is_leader:
+        return
     if now_eat().weekday() > 4:  # Saturday/Sunday: no school
         return
     today = today_iso()
@@ -4674,8 +4740,64 @@ async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
 # Main
 # ======================================================================
 
-def main():
+async def become_active(app):
+    """Start receiving Telegram messages on THIS machine."""
+    global is_leader
+    try:
+        await app.updater.start_polling(drop_pending_updates=not FAILOVER_ENABLED)
+    except Exception as e:
+        print(f"[{INSTANCE_ID}] could not start polling: {e}")
+        is_leader = False
+        return
+    is_leader = True
+    print(f"[{INSTANCE_ID}] is now the ACTIVE bot.")
+    if FAILOVER_ENABLED:
+        for aid in get_admin_ids():
+            try:
+                await app.bot.send_message(aid, f"\U0001F7E2 \u1266\u1271 \u12A0\u1201\u1295 \u1260 \"{INSTANCE_ID}\" \u120B\u12ED \u12A5\u1295\u1245 \u1290\u12CD\u1361")
+            except Exception:
+                pass
+
+
+async def become_standby(app, reason):
+    global is_leader
+    is_leader = False
+    print(f"[{INSTANCE_ID}] standing by: {reason}")
+    try:
+        if app.updater.running:
+            await app.updater.stop()
+    except Exception as e:
+        print(f"[failover] stop polling error: {e}")
+
+
+async def leader_loop(app):
+    global _last_lease_ok
+    while True:
+        try:
+            has_lease = await asyncio.to_thread(acquire_or_renew_lease)
+            if has_lease:
+                _last_lease_ok = _time_mod.time()
+                if not is_leader:
+                    await become_active(app)
+            elif is_leader:
+                await become_standby(app, "another machine took over")
+        except Exception as e:
+            print(f"[failover] lease check failed: {e}")
+            if is_leader and _time_mod.time() - _last_lease_ok > (LEASE_TTL_SECONDS - LEASE_RENEW_SECONDS):
+                await become_standby(app, "cannot reach the database")
+        await asyncio.sleep(LEASE_RENEW_SECONDS)
+
+
+async def single_machine_loop(app):
+    while not is_leader:
+        await become_active(app)
+        if not is_leader:
+            await asyncio.sleep(15)
+
+
+async def async_main():
     init_db()
+    ensure_leader_table()
     threading.Thread(target=start_ping_server, daemon=True).start()
 
     app = Application.builder().token(BOT_TOKEN).build()
@@ -4708,8 +4830,41 @@ def main():
         app.job_queue.run_daily(job_attendance_reminder, time=parse_hhmm(os.environ.get("REMINDER_TIME"), "09:30"),
                                 name="attendance_reminder")
 
+    await app.initialize()
+    await app.start()
     print("School attendance bot running.")
-    app.run_polling()
+
+    tasks = []
+    if FAILOVER_ENABLED:
+        tasks.append(asyncio.create_task(leader_loop(app)))
+        print(f"[{INSTANCE_ID}] started with FAILOVER on. Waiting to become the active bot...")
+    else:
+        tasks.append(asyncio.create_task(single_machine_loop(app)))
+
+    try:
+        await asyncio.Event().wait()  # run until Ctrl+C or the host stops us
+    finally:
+        for t in tasks:
+            t.cancel()
+        try:
+            if is_leader and FAILOVER_ENABLED:
+                await asyncio.to_thread(release_lease)  # lets the standby take over at once
+        except Exception:
+            pass
+        try:
+            if app.updater.running:
+                await app.updater.stop()
+            await app.stop()
+            await app.shutdown()
+        except Exception:
+            pass
+
+
+def main():
+    try:
+        asyncio.run(async_main())
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
