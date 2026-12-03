@@ -218,9 +218,10 @@ def parse_eth_date(text: str):
 
 
 def fmt_date(iso: str, lang="am") -> str:
-    """ISO (Gregorian) -> '12 መስከረም 2019' (Ethiopian)."""
+    """ISO (Gregorian) -> 'ህዳር 24 2019 ዓ.ም' (Ethiopian)."""
     y, m, d = greg_to_eth(date.fromisoformat(iso))
-    return f"{d} {ET_MONTHS[lang][m - 1]} {y}"
+    suffix = " ዓ.ም" if lang == "am" else " E.C."
+    return f"{ET_MONTHS[lang][m - 1]} {d} {y}{suffix}"
 
 
 def eth_month_range(iso: str):
@@ -410,6 +411,7 @@ STR = {
     "student_linked": {"am": "{name} — 🔗 {n} አሳዳጊ(ዎች)", "en": "{name} — 🔗 {n} guardian(s)"},
     "student_unlinked": {"am": "{name} — ⚠️ አሳዳጊ አልተገናኘም", "en": "{name} — ⚠️ no guardian linked"},
     "student_code": {"am": "{name}፦ ኮድ <code>{code}</code> ({status})", "en": "{name}: code <code>{code}</code> ({status})"},
+    "student_code_link": {"am": "🔗 ለወላጅ የሚላክ ሊንክ፦\n{link}", "en": "🔗 Link to send the parent:\n{link}"},
     "linked_n": {"am": "{n} አሳዳጊ(ዎች) ተገናኝተዋል", "en": "{n} guardian(s) linked"},
     "not_linked": {"am": "ገና አልተገናኘም", "en": "not yet linked"},
     "upload_ready": {
@@ -799,6 +801,7 @@ BTN = {
     "list_students": {"am": "🧑‍🤝‍🧑 ተማሪዎችን ዘርዝር", "en": "🧑‍🤝‍🧑 List Students"},
     "student_code": {"am": "🔑 የተማሪ ኮድ", "en": "🔑 Student Code"},
     "absentees": {"am": "📋 የዛሬ ቀሪዎች", "en": "📋 Absentees Today"},
+    "daily_report": {"am": "📥 የዛሬ ዝርዝር ፋይል", "en": "📥 Today’s Report File"},
     "weekly": {"am": "📊 ሳምንታዊ ሪፖርት", "en": "📊 Weekly Report"},
     "monthly": {"am": "📈 ወርሃዊ ክትትል", "en": "📈 Monthly Attendance"},
     "export": {"am": "📤 ሪፖርት አውጣ", "en": "📤 Export Report"},
@@ -818,7 +821,7 @@ ROLE_LAYOUT = {
         ["add_class", "bulk_classes"], ["edit_class", "del_class"],
         ["add_student", "bulk_students"], ["edit_student", "del_student"],
         ["pending_teachers", "assign_teacher"], ["invite_link", "list_classes"],
-        ["list_students", "student_code"], ["absentees", "weekly"],
+        ["list_students", "student_code"], ["absentees", "weekly"], ["daily_report"],
         ["monthly", "export"], ["announce", "exams"], ["my_classes", "notes"],
         ["materials", "add_admin"], ["phone_file", "del_teacher"], ["print_links", "parent_codes"], ["language", "cancel"],
     ],
@@ -1793,6 +1796,69 @@ async def job_attendance_reminder(context: ContextTypes.DEFAULT_TYPE):
 
 
 # ======================================================================
+# Daily admin report file (today's attendance, every class, as Excel)
+# ======================================================================
+
+def build_daily_xlsx(lang) -> bytes:
+    import openpyxl
+    from openpyxl.styles import Font
+    today = today_iso()
+    status_label = {"present": tr(lang, "col_present"), "absent": tr(lang, "col_absent"),
+                    "late": tr(lang, "col_late")}
+    not_marked = "አልተመዘገበም" if lang == "am" else "Not marked"
+    class_header = "ክፍል" if lang == "am" else "Class"
+    status_header = "ሁኔታ" if lang == "am" else "Status"
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = tr(lang, "xl_attendance")[:31]
+    ws.append([f"{fmt_date(today, lang)}"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append([])
+    ws.append([class_header, tr(lang, "col_student"), status_header])
+    for c in ws[3]:
+        c.font = Font(bold=True)
+    for sec in get_all_sections():
+        path = get_section_path(sec["section_id"])
+        for s in get_students_in_section(sec["section_id"]):
+            row = fetchone("SELECT status FROM attendance WHERE student_id = ? AND date = ?", (s["id"], today))
+            status = status_label.get(row["status"], not_marked) if row else not_marked
+            ws.append([path, s["name"], status])
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 32
+    ws.column_dimensions["C"].width = 16
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+async def send_daily_report_file(bot, admin_ids=None):
+    for aid in (admin_ids if admin_ids is not None else get_admin_ids()):
+        lang = get_lang(aid)
+        try:
+            data = await asyncio.to_thread(build_daily_xlsx, lang)
+            await bot.send_document(aid, document=io.BytesIO(data),
+                                     filename=f"daily_attendance_{today_iso()}.xlsx")
+        except Exception as e:
+            print(f"[daily report] failed to send to {aid}: {e}")
+
+
+async def job_daily_report_file(context: ContextTypes.DEFAULT_TYPE):
+    if FAILOVER_ENABLED and not is_leader:
+        return
+    if now_eat().weekday() > 4:  # Saturday/Sunday: no school
+        return
+    await send_daily_report_file(context.bot)
+
+
+async def cmd_dailyreport(update, context):
+    if not is_admin(update.effective_user.id):
+        return
+    await send_daily_report_file(context.bot, admin_ids=[update.effective_user.id])
+
+
+# ======================================================================
 # Excel / PDF export (current Ethiopian month)
 # ======================================================================
 
@@ -2436,9 +2502,12 @@ async def reply_err(message, lang, key, path=""):
     await message.reply_text("❌ " + tr(lang, key, path=path))
 
 
-def student_code_text(lang, name, code, guardians) -> str:
+def student_code_text(lang, name, code, guardians, link=None) -> str:
     status = tr(lang, "linked_n", n=guardians) if guardians else tr(lang, "not_linked")
-    return tr(lang, "student_code", name=H(name), code=code, status=status)
+    text = tr(lang, "student_code", name=H(name), code=code, status=status)
+    if link:
+        text += "\n\n" + tr(lang, "student_code_link", link=link)
+    return text
 
 
 async def ask_delete_class(message, lang, section_id):
@@ -2773,7 +2842,8 @@ async def cmd_studentcode(update, context):
     if not s:
         await update.message.reply_text(tr(lang, "student_not_found", name=name, path=result["path"]))
         return
-    await update.message.reply_text(student_code_text(lang, s["name"], s["link_code"], s["gc"]), parse_mode="HTML")
+    link = f"https://t.me/{context.bot.username}?start={s['link_code']}"
+    await update.message.reply_text(student_code_text(lang, s["name"], s["link_code"], s["gc"], link), parse_mode="HTML")
 
 
 @require_admin
@@ -3410,6 +3480,12 @@ async def btn_absentees(update, context):
         await reply_chunks(update.message, absentees_text(today_iso(), get_lang(uid)))
 
 
+async def btn_daily_report(update, context):
+    uid = update.effective_user.id
+    if is_admin(uid):
+        await send_daily_report_file(context.bot, admin_ids=[uid])
+
+
 async def btn_add_admin(update, context):
     uid = update.effective_user.id
     if not is_admin(uid):
@@ -3543,7 +3619,7 @@ BUTTON_HANDLERS = {
     "print_links": btn_print_links,
     "parent_codes": btn_parent_codes,
     "list_classes": btn_list_classes, "list_students": btn_list_students,
-    "student_code": btn_student_code, "absentees": btn_absentees, "weekly": btn_weekly,
+    "student_code": btn_student_code, "absentees": btn_absentees, "daily_report": btn_daily_report, "weekly": btn_weekly,
     "monthly": btn_monthly, "export": btn_export, "announce": btn_announce,
     "add_admin": btn_add_admin, "language": btn_language, "cancel": btn_cancel,
     "my_classes": btn_my_classes, "exams": btn_exams, "notes": btn_notes,
@@ -4204,7 +4280,8 @@ async def cb_stu(update, context, query, uid, lang, parts):
 
     if action == "studentcode":
         gc = fetchone("SELECT COUNT(*) AS c FROM parent_links WHERE student_id = ?", (stid,))["c"]
-        text = student_code_text(lang, student["name"], student["link_code"], gc)
+        link = f"https://t.me/{context.bot.username}?start={student['link_code']}"
+        text = student_code_text(lang, student["name"], student["link_code"], gc, link)
         phone = fetchone("SELECT phone FROM students WHERE id = ?", (stid,))["phone"]
         if phone:
             text += f"\n📱 {H(phone)}"
@@ -4751,12 +4828,6 @@ async def become_active(app):
         return
     is_leader = True
     print(f"[{INSTANCE_ID}] is now the ACTIVE bot.")
-    if FAILOVER_ENABLED:
-        for aid in get_admin_ids():
-            try:
-                await app.bot.send_message(aid, f"\U0001F7E2 \u1266\u1271 \u12A0\u1201\u1295 \u1260 \"{INSTANCE_ID}\" \u120B\u12ED \u12A5\u1295\u1245 \u1290\u12CD\u1361")
-            except Exception:
-                pass
 
 
 async def become_standby(app, reason):
@@ -4808,7 +4879,8 @@ async def async_main():
         "editclass": cmd_editclass, "editstudent": cmd_editstudent, "movestudent": cmd_movestudent,
         "addstudent": cmd_addstudent, "addstudents": cmd_addstudents, "addteacher": cmd_addteacher,
         "assignteacher": cmd_assignteacher, "listclasses": cmd_listclasses, "liststudents": cmd_liststudents,
-        "studentcode": cmd_studentcode, "absentees": cmd_absentees, "removeclass": cmd_removeclass,
+        "studentcode": cmd_studentcode, "dailyreport": cmd_dailyreport,
+        "absentees": cmd_absentees, "removeclass": cmd_removeclass,
         "removestudent": cmd_removestudent, "weekly": cmd_weekly, "myclasses": cmd_myclasses,
         "attendance": cmd_attendance, "link": cmd_link,
     }
@@ -4829,6 +4901,8 @@ async def async_main():
                                 name="weekly_report")
         app.job_queue.run_daily(job_attendance_reminder, time=parse_hhmm(os.environ.get("REMINDER_TIME"), "09:30"),
                                 name="attendance_reminder")
+        app.job_queue.run_daily(job_daily_report_file, time=parse_hhmm(os.environ.get("DAILY_REPORT_TIME"), "17:00"),
+                                name="daily_report_file")
 
     await app.initialize()
     await app.start()
